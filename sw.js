@@ -1,4 +1,6 @@
-const VERSION = 'punzon-v1.7.0';
+
+/* Punzón — Service Worker. Sube VERSION en cada deploy. */
+const VERSION = 'punzon-v1.8.0';
 const BASE = self.registration.scope;
 const abs = (p) => new URL(p, BASE).href;
 
