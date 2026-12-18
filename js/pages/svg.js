@@ -3,11 +3,20 @@ import * as P from '../core/path.js';
 import { uid, escapeXML, loadImage, trace, svgToPng } from '../core/vector.js';
 
 const KEY = 'punzon.svg.doc';
+const TOOLS = [
+  { id: 'select', label: 'Mover', key: 'V', hint: 'Toca una forma para seleccionarla y arrástrala. Sobre el vacío, arrastra para desplazar el lienzo.' },
+  { id: 'free', label: 'Trazo', key: 'F', hint: 'Dibuja con el dedo. Al soltar se suaviza y se convierte en contorno relleno con el grosor actual.' },
+  { id: 'pen', label: 'Pluma', key: 'P', hint: 'Toca para colocar nodos; arrastra antes de soltar para curvar. Toca el primer nodo o pulsa «Cerrar trazo».' },
+  { id: 'rect', label: 'Rect', key: 'R', hint: 'Arrastra para crear un rectángulo.' },
+  { id: 'ellipse', label: 'Elipse', key: 'E', hint: 'Arrastra para crear una elipse. Dos concéntricas más «Hueco» forman un anillo.' },
+  { id: 'node', label: 'Nodo', key: 'N', hint: 'Arrastra puntos y manejadores. Supr borra el nodo. Sobre el relleno, arrastra la forma completa.' },
+  { id: 'erase', label: 'Borrar', key: 'X', hint: 'Toca una forma para eliminarla. El aviso ofrece deshacer.' }
+];
 const S = {
-  cfg: null, objects: [], sel: null, view: { k: 1, tx: 0, ty: 0 }, w: 0, h: 0, sized: false,
+  cfg: null, objects: [], sel: null, tool: 'free', view: { k: 1, tx: 0, ty: 0 }, w: 0, h: 0, sized: false,
   undo: [], redo: [], drag: null, dragId: null, pointers: new Map(), pinch: null,
-  xfActive: false, xfTimer: null,
-  opt: { zoom: 100, scale: 100, rotate: 0, skew: 0, strokeW: 8, simplify: 1.2, round: .35, precision: 2, opacity: 1, fill: '#F2A03D', stroke: '#2BD9E8', grid: true, box: true, bg: 'oscuro', quality: 'alta' },
+  pen: null, free: null, shape: null, node: null, xfActive: false, xfTimer: null,
+  opt: { zoom: 100, scale: 100, rotate: 0, skew: 0, strokeW: 14, simplify: 1.2, round: .35, precision: 2, opacity: 1, fill: '#F2A03D', stroke: '#2BD9E8', grid: true, box: true, bg: 'oscuro', quality: 'alta', smooth: .5 },
   last: { scale: 100, rotate: 0, skew: 0 }, q: { tol: .5, seg: 20 }
 };
 const stage = $('#stage'), world = $('#world');
@@ -27,9 +36,7 @@ function xfUndo() {
   S.xfTimer = setTimeout(() => { S.xfActive = false; }, 420);
 }
 
-/* ---------- geometría, con caché por forma ----------
-   Pan y zoom sólo cambian la transformada del grupo: sin caché, un SVG
-   importado con cientos de paths recalcula todo en cada pointermove. */
+/* ---------- geometría con caché ---------- */
 const CC = new WeakMap();
 const geomSig = () => `${S.opt.simplify}|${S.opt.round}|${S.q.tol}|${S.q.seg}`;
 function contoursOf(o) {
@@ -40,14 +47,8 @@ function contoursOf(o) {
   if (o.kind === 'poly') {
     const thin = P.rdp(o.pts, S.opt.simplify);
     const use = thin.length > 2 ? thin : o.pts;
-    cs = o.width > 0
-      ? P.orient(P.strokeContours(use, o.width, !!o.closed, S.q.seg), 'union')
-      : [P.roundPolygon(use, S.opt.round)];
-  } else {
-    cs = P.segsToContours(P.parsePath(o.d), S.q.tol);
-  }
-  // raw = el usuario invirtió el sentido a propósito: no se renormaliza,
-  // así la inversión sobrevive al combinarla con otra forma.
+    cs = o.width > 0 ? P.orient(P.strokeContours(use, o.width, !!o.closed, S.q.seg), 'union') : [P.roundPolygon(use, S.opt.round)];
+  } else cs = P.segsToContours(P.parsePath(o.d), S.q.tol);
   if (!o.raw) cs = P.orient(cs, o.mode);
   CC.set(o, { key, cs });
   return cs;
@@ -79,10 +80,32 @@ function objectAt(p) {
     let cs; try { cs = contoursOf(list[i]); } catch { continue; }
     if (!cs.length) continue;
     if (filledAt(p, cs)) return list[i];
-    const bb = P.contoursBBox(cs), pad = 8 / S.view.k;
+    const bb = P.contoursBBox(cs), pad = 10 / S.view.k;
     if (p.x >= bb.x0 - pad && p.x <= bb.x1 + pad && p.y >= bb.y0 - pad && p.y <= bb.y1 + pad) return list[i];
   }
   return null;
+}
+function collectNodes() {
+  const out = [];
+  for (const o of vis()) {
+    if (o.kind === 'poly') { o.pts.forEach((p, i) => out.push({ objId: o.id, obj: o, kind: 'pt', si: i, x: p[0], y: p[1] })); continue; }
+    let prev = { x: 0, y: 0 };
+    P.parsePath(o.d).forEach((s, i) => {
+      if (s.cmd === 'Z') return;
+      if (s.cmd === 'C') {
+        out.push({ objId: o.id, obj: o, kind: 'c1', si: i, x: s.x1, y: s.y1, ax: prev.x, ay: prev.y });
+        out.push({ objId: o.id, obj: o, kind: 'c2', si: i, x: s.x2, y: s.y2, ax: s.x, ay: s.y });
+      } else if (s.cmd === 'Q') out.push({ objId: o.id, obj: o, kind: 'c1', si: i, x: s.x1, y: s.y1, ax: s.x, ay: s.y });
+      out.push({ objId: o.id, obj: o, kind: 'anchor', si: i, x: s.x, y: s.y });
+      prev = { x: s.x, y: s.y };
+    });
+  }
+  return out;
+}
+function nearestNode(p, tol) {
+  let best = null, bd = tol;
+  for (const n of collectNodes()) { const d = Math.hypot(n.x - p.x, n.y - p.y); if (d < bd) { bd = d; best = n; } }
+  return best;
 }
 
 /* ---------- estado ---------- */
@@ -97,6 +120,40 @@ const save = debounce(() => {
 }, 500);
 const newObj = (kind, extra) => Object.assign({ id: uid(), name: kind === 'poly' ? 'polilínea' : 'path', kind, mode: 'nest', raw: false, fill: S.opt.fill, stroke: 'none', strokeW: 0, opacity: 1, visible: true, _rev: 0 }, extra);
 function resetXf() { S.opt.scale = 100; S.opt.rotate = 0; S.opt.skew = 0; S.last = { scale: 100, rotate: 0, skew: 0 }; }
+
+/* ---------- herramientas ---------- */
+function buildTools() {
+  const g = $('#toolGrid'); g.innerHTML = '';
+  for (const t of TOOLS) g.append(el('button', { class: 'tool', 'aria-pressed': t.id === S.tool, dataset: { tool: t.id }, onclick: () => setTool(t.id) }, t.label, el('small', {}, t.key)));
+  setTool(S.tool);
+}
+function setTool(id) {
+  S.tool = id; S.pen = null; S.free = null; S.shape = null; S.node = null;
+  $('#commitPenBtn').hidden = true;
+  $$('.tool').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === id));
+  $('#toolHint').textContent = TOOLS.find((t) => t.id === id)?.hint || '';
+  render();
+}
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+function penDown(p) {
+  const x = rp(p.x), y = rp(p.y);
+  if (!S.pen) { pushUndo(); S.pen = { segs: [{ cmd: 'M', x, y }], out: null, anchor: { x, y }, dragging: true }; $('#commitPenBtn').hidden = false; render(); return; }
+  const first = S.pen.segs[0];
+  if (S.pen.segs.length > 2 && Math.hypot(x - first.x, y - first.y) * S.view.k < 18) {
+    const o = S.pen.out || { x, y };
+    S.pen.segs.push({ cmd: 'C', x1: o.x, y1: o.y, x2: first.x, y2: first.y, x: first.x, y: first.y }, { cmd: 'Z' });
+    commitPen(); return;
+  }
+  const prev = S.pen.segs[S.pen.segs.length - 1], o = S.pen.out || { x: prev.x, y: prev.y };
+  S.pen.segs.push({ cmd: 'C', x1: o.x, y1: o.y, x2: x, y2: y, x, y });
+  S.pen.anchor = { x, y }; S.pen.out = null; S.pen.dragging = true; render();
+}
+function commitPen() {
+  if (!S.pen) return;
+  if (S.pen.segs.length > 1) S.objects.push(newObj('path', { d: P.segsToD(S.pen.segs), name: 'pluma' }));
+  S.pen = null; $('#commitPenBtn').hidden = true; commit();
+}
 
 /* ---------- composiciones ---------- */
 function preset(id) {
@@ -116,8 +173,6 @@ function preset(id) {
   } else if (id === 'espiral') {
     poly(Array.from({ length: 90 }, (_, i) => { const a = i * .34, r = 8 + i * 2.5; return [300 + Math.cos(a) * r, 220 + Math.sin(a) * r]; }), 9, '#2BD9E8', { name: 'espiral' });
   } else {
-    // Un solo path con dos subcontornos: el hueco es real por winding,
-    // no un disco pintado del color del fondo que se delata en Papel.
     path([...P.ellipseSegs(300, 220, 180, 180), ...P.ellipseSegs(300, 220, 132, 132)], '#F2A03D', { name: 'anillo' });
     path([{ cmd: 'M', x: 300, y: 70 }, { cmd: 'L', x: 400, y: 250 }, { cmd: 'L', x: 200, y: 250 }, { cmd: 'Z' }], '#FF3D8B', { name: 'cuña' });
     path(P.rectSegs(120, 300, 360, 22), '#2BD9E8', { name: 'barra base' });
@@ -254,19 +309,37 @@ function render() {
       'stroke-width': o.strokeW || 0, opacity: clamp(o.opacity ?? 1, 0, 1)
     }));
   }
+
+  const r = 5 / k, hr = 4 / k;
   const s = S.objects.find((o) => o.id === S.sel);
   if (s && s.visible !== false) {
     try {
       const cs = contoursOf(s);
       if (cs.length) {
-        const b = P.contoursBBox(cs), pad = 6 / k, r = 4 / k;
+        const b = P.contoursBBox(cs), pad = 6 / k;
         L.sel.append(mk('rect', { x: b.x0 - pad, y: b.y0 - pad, width: b.w + pad * 2, height: b.h + pad * 2, fill: 'none', stroke: '#2BD9E8', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
-        for (const [hx, hy] of [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]]) {
-          L.sel.append(mk('rect', { x: hx - r, y: hy - r, width: r * 2, height: r * 2, fill: '#0B0F16', stroke: '#2BD9E8', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
-        }
       }
     } catch {}
   }
+  if (S.tool === 'node') {
+    const nodes = collectNodes();
+    for (const n of nodes) if (n.kind !== 'anchor' && n.kind !== 'pt') {
+      L.sel.append(mk('path', { d: `M${n.ax} ${n.ay}L${n.x} ${n.y}`, stroke: '#FF3D8B', 'stroke-width': 1, opacity: .75, 'vector-effect': 'non-scaling-stroke' }));
+      L.sel.append(mk('circle', { cx: n.x, cy: n.y, r: hr, fill: '#0B0F16', stroke: '#FF3D8B', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+    }
+    for (const n of nodes) if (n.kind === 'anchor' || n.kind === 'pt') {
+      const on = S.node && S.node.objId === n.objId && S.node.si === n.si && S.node.kind === n.kind;
+      L.sel.append(mk('rect', { x: n.x - r, y: n.y - r, width: r * 2, height: r * 2, fill: on ? '#A8E85C' : '#0B0F16', stroke: on ? '#A8E85C' : '#F3EAD9', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+    }
+  }
+  if (S.pen) {
+    L.sel.append(mk('path', { d: P.segsToD(S.pen.segs), fill: 'none', stroke: '#A8E85C', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
+    const f = S.pen.segs[0];
+    if (f) L.sel.append(mk('circle', { cx: f.x, cy: f.y, r: r * 1.8, fill: 'none', stroke: '#A8E85C', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+  }
+  if (S.free && S.free.length > 1) L.sel.append(mk('path', { d: 'M' + S.free.map((p) => `${p[0]} ${p[1]}`).join('L'), fill: 'none', stroke: S.opt.fill, 'stroke-width': Math.max(1, S.opt.strokeW), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: .65 }));
+  if (S.shape?.segs.length) L.sel.append(mk('path', { d: P.segsToD(S.shape.segs), fill: 'rgba(168,232,92,.22)', stroke: '#A8E85C', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+
   const labels = $('#labels'); labels.textContent = '';
   labels.append(el('span', { style: 'top:8px;left:8px;color:var(--acid)' }, `${Math.round(bb.w)} × ${Math.round(bb.h)} u`));
   $('#objCount').textContent = vis().length;
@@ -278,7 +351,7 @@ function render() {
 
 function renderObjects() {
   const host = $('#objList'); host.innerHTML = '';
-  if (!S.objects.length) { host.append(el('p', { class: 'tiny muted' }, 'Documento vacío. Importa un SVG o carga una composición.')); return; }
+  if (!S.objects.length) { host.append(el('p', { class: 'tiny muted' }, 'Documento vacío. Dibuja con Trazo o Pluma, o carga una composición.')); return; }
   S.objects.forEach((o, i) => {
     const row = el('div', { class: `obj ${S.sel === o.id ? 'sel' : ''}`, draggable: true, onclick: () => { S.sel = o.id; syncStyleControls(); buildControls(); renderObjects(); render(); } },
       el('span', { class: 'grip' }, '⠿'),
@@ -319,22 +392,16 @@ function mergeInto(list, mode, name) {
   S.sel = merged.id;
   return merged;
 }
-
-// Un vértice puede caer justo sobre el borde del anfitrión y dar un falso
-// negativo: se prueba el centro y luego varios puntos del propio contorno.
 function containmentProbes(cs) {
-  const bb = P.contoursBBox(cs);
-  const poly = P.flatten(cs[0], 6);
+  const bb = P.contoursBBox(cs), poly = P.flatten(cs[0], 6);
   const out = [{ x: bb.x0 + bb.w / 2, y: bb.y0 + bb.h / 2 }];
   const step = Math.max(1, Math.floor(poly.length / 12));
   for (let i = 0; i < poly.length; i += step) out.push(poly[i]);
   return out;
 }
-
 function applyOp(id) {
   const list = targets();
   if (!list.length) return toast('No hay formas sobre las que actuar.', 'info');
-
   if (id === 'eliminar') {
     pushUndo();
     const back = JSON.parse(JSON.stringify(S.objects));
@@ -349,11 +416,11 @@ function applyOp(id) {
     return toast(`${clones.length} copia(s) creadas.`, 'ok');
   }
   if (id === 'unir') {
-    if (list.length < 2 && countContours(list) < 2) return toast('«Unir» necesita dos formas, o una con varios contornos (como el anillo).', 'info', 7000);
+    if (list.length < 2 && countContours(list) < 2) return toast('«Unir» necesita dos formas, o una con varios contornos.', 'info', 7000);
     pushUndo();
     if (!mergeInto(list, 'union', 'unión')) { S.undo.pop(); return toast('No hay contornos que unir.', 'warn'); }
     commit();
-    return toast(`${list.length} formas fundidas en un contorno sólido. Los huecos internos se rellenan: usa «Aplanar» para conservarlos.`, 'ok', 8000);
+    return toast('Formas fundidas en un contorno sólido. Los huecos internos se rellenan: usa «Aplanar» para conservarlos.', 'ok', 8000);
   }
   if (id === 'aplanar') {
     const all = vis();
@@ -368,35 +435,25 @@ function applyOp(id) {
     if (!o) return toast('Selecciona la forma que quieres usar como hueco.', 'info');
     let cs; try { cs = contoursOf(o); } catch { cs = []; }
     if (!cs.length) return toast('La forma no tiene contornos válidos.', 'warn');
-    const probes = containmentProbes(cs);
-    const others = vis().filter((x) => x.id !== o.id);
+    const probes = containmentProbes(cs), others = vis().filter((x) => x.id !== o.id);
     let host = null;
     for (let i = others.length - 1; i >= 0 && !host; i--) {
       let hc; try { hc = contoursOf(others[i]); } catch { continue; }
-      if (!hc.length) continue;
-      if (probes.some((p) => filledAt(p, hc))) host = others[i];
+      if (hc.length && probes.some((p) => filledAt(p, hc))) host = others[i];
     }
     pushUndo();
     if (!host) {
-      o.mode = o.mode === 'hole' ? 'nest' : 'hole'; o.raw = false; bump(o);
-      commit();
-      return toast('Ninguna forma la contiene: se invirtió su sentido. Colócala dentro de otra y repite «Hueco» para restarla de verdad.', 'warn', 9000);
+      o.mode = o.mode === 'hole' ? 'nest' : 'hole'; o.raw = false; bump(o); commit();
+      return toast('Ninguna forma la contiene: se invirtió su sentido. Colócala dentro de otra y repite «Hueco».', 'warn', 9000);
     }
-    // El d del anfitrión se lee ANTES de cambiarle el kind: si era polilínea,
-    // dOf() necesita convertirla y ya no tendría pts tras el cambio.
     const hostD = dOf(host), holeD = P.contoursToD(roundContours(cs));
-    host.kind = 'path';
-    host.d = `${hostD} ${holeD}`;
-    host.mode = 'nest'; host.raw = false;
+    host.kind = 'path'; host.d = `${hostD} ${holeD}`; host.mode = 'nest'; host.raw = false;
     delete host.pts; delete host.width;
-    host.name = `${host.name} con hueco`;
-    bump(host);
+    host.name = `${host.name} con hueco`; bump(host);
     S.objects = S.objects.filter((x) => x.id !== o.id);
-    S.sel = host.id;
-    commit();
+    S.sel = host.id; commit();
     return toast(`«${o.name}» ahora es un hueco real de «${host.name}».`, 'ok', 7000);
   }
-
   pushUndo();
   let touched = 0, skipped = 0, single = 0;
   for (const o of list) {
@@ -410,7 +467,6 @@ function applyOp(id) {
     } else if (id === 'puntos') {
       if (o.kind === 'poly') { o.width = 0; o.closed = true; bump(o); touched++; continue; }
       const cs = contoursOf(o);
-      // Un hueco vive dentro del mismo path: partirlo en varias formas lo rellenaría.
       if (cs.length !== 1) { skipped++; continue; }
       const pts = cs[0].filter((p) => p.on).map((p) => [rp(p.x), rp(p.y)]);
       if (pts.length > 2) { o.kind = 'poly'; o.pts = pts; o.width = 0; o.closed = true; delete o.d; bump(o); touched++; }
@@ -443,7 +499,7 @@ function applyOp(id) {
   }
   commit();
   if (skipped) return toast(`${touched} convertidas. ${skipped} tienen huecos internos: usa «Hornear» para fijarlas sin partir el path.`, 'warn', 8000);
-  if (id === 'invertir' && touched && single === touched) return toast('Sentido invertido y conservado. En un contorno único no se nota solo: combínalo con «Aplanar» para que reste.', 'info', 8000);
+  if (id === 'invertir' && touched && single === touched) return toast('Sentido invertido y conservado. Combínalo con «Aplanar» para que reste.', 'info', 8000);
   toast(touched ? `Operación aplicada a ${touched} forma(s).` : 'La operación no cambió nada: revisa la selección.', touched ? 'ok' : 'info');
 }
 
@@ -485,13 +541,12 @@ function openExport() {
       el('button', { class: 'btn block', onclick: () => download(JSON.stringify({ format: 'punzon.svg.doc', version: 1, opt: S.opt, objects: S.objects }, null, 2), `${base}.json`, 'application/json') }, 'Documento JSON'),
       el('button', { class: 'btn ghost block', onclick: () => copy(svg) }, 'Copiar el SVG')
     ));
-    body.append(el('p', { class: 'tiny muted' }, 'El PNG lo rasteriza el propio navegador con canvas: es el renderizador SVG más fiel disponible.'));
   });
 }
 function openCode() {
   drawer('Código del documento', (body, close) => {
     const ta = el('textarea', { style: 'min-height:260px', spellcheck: 'false' }, buildSVG());
-    body.append(el('p', { class: 'tiny muted' }, 'Este es el SVG exacto que se exporta. Puedes editarlo y volver a importarlo al lienzo.'), ta);
+    body.append(el('p', { class: 'tiny muted' }, 'Este es el SVG exacto que se exporta. Editarlo es opcional: todo lo dibujado ya está aquí.'), ta);
     body.append(el('div', { class: 'row' },
       el('button', { class: 'btn primary', onclick: () => {
         try { const r = readSVG(ta.value); pushUndo(); S.objects = r.objects; S.sel = null; fit(); commit(); r.warns.forEach((w) => toast(w, 'warn', 6000)); close(); toast('Documento reemplazado desde el código.', 'ok'); }
@@ -521,7 +576,7 @@ async function traceFile(file) {
       const bb = r.contours.length ? P.contoursBBox(r.contours) : { x0: 0, y0: 0, w: o.width, h: o.height };
       preview.innerHTML = r.contours.length
         ? `<svg xmlns="${NS}" viewBox="${bb.x0 - 30} ${bb.y0 - 30} ${bb.w + 60} ${bb.h + 60}"><path d="${P.contoursToD(r.contours)}" fill="${S.opt.fill}" fill-rule="nonzero"/></svg>`
-        : '<p class="tiny muted" style="padding:18px">Sin contornos: sube el umbral o baja «Eliminar motas».</p>';
+        : '<p class="tiny muted" style="padding:18px">Sin contornos: sube el umbral o invierte.</p>';
       return r;
     };
     let last = paint();
@@ -536,7 +591,7 @@ async function traceFile(file) {
       el('button', { class: 'btn primary block', onclick: () => {
         if (!last.contours.length) return toast('No hay contornos que insertar.', 'warn');
         pushUndo();
-        S.objects.push(newObj('path', { d: P.contoursToD(last.contours), fill: S.opt.fill, name: file.name.replace(/\.[^.]+$/, '') }));
+        S.objects.push(newObj('path', { d: P.contoursToD(last.contours), name: file.name.replace(/\.[^.]+$/, '') }));
         fit(); commit(); close(); toast('Imagen vectorizada e insertada.', 'ok');
       } }, 'Insertar al lienzo')
     );
@@ -549,12 +604,23 @@ function syncStyleControls() {
   if (!s) return;
   if (s.fill && s.fill !== 'none') S.opt.fill = s.fill;
   S.opt.opacity = s.opacity ?? 1;
-  S.opt.strokeW = s.kind === 'poly' && s.width > 0 ? Math.round(s.width) : (s.strokeW || S.opt.strokeW);
+  if (s.kind === 'poly' && s.width > 0) S.opt.strokeW = Math.round(s.width);
 }
 function buildControls() {
   const host = $('#controls'); host.innerHTML = '';
   const center = () => { const b = bboxOf(targets()); return [b.x0 + b.w / 2, b.y0 + b.h / 2, b.y0]; };
   host.append(
+    group('Dibujo',
+      ctrl({ id: 'strokeW', label: 'Grosor del trazo', type: 'range', min: 1, max: 80, step: 1, unit: ' u', hint: 'Grosor con el que se dibuja a mano alzada y se expanden los ejes.' }, S.opt.strokeW, (v) => {
+        S.opt.strokeW = v;
+        for (const o of targets()) { if (o.kind === 'poly') { o.width = v; bump(o); } else { o.strokeW = v; if (o.stroke === 'none') o.stroke = S.opt.stroke; } }
+        render(); renderObjects(); save();
+      }),
+      ctrl({ id: 'smooth', label: 'Suavizado al soltar', type: 'range', min: 0, max: 1, step: .05 }, S.opt.smooth, (v) => { S.opt.smooth = v; save(); }),
+      ctrl({ id: 'fill', label: 'Relleno', type: 'color' }, S.opt.fill, (v) => { S.opt.fill = v; for (const o of targets()) o.fill = v; render(); save(); }),
+      ctrl({ id: 'stroke', label: 'Contorno', type: 'color' }, S.opt.stroke, (v) => { S.opt.stroke = v; for (const o of targets()) { o.stroke = v; if (!o.strokeW) o.strokeW = 2; } render(); save(); }),
+      ctrl({ id: 'opacity', label: 'Opacidad', type: 'range', min: 0, max: 1, step: .05 }, S.opt.opacity, (v) => { S.opt.opacity = v; for (const o of targets()) o.opacity = v; render(); save(); })
+    ),
     group('Transformar la selección',
       ctrl({ id: 'scale', label: 'Escala', type: 'range', min: 20, max: 260, step: 1, unit: '%' }, S.opt.scale, (v) => {
         const f = v / S.last.scale; S.last.scale = v; S.opt.scale = v;
@@ -580,16 +646,6 @@ function buildControls() {
         for (const o of targets()) xform(o, m);
         render(); save();
       })
-    ),
-    group('Estilo',
-      ctrl({ id: 'fill', label: 'Relleno', type: 'color' }, S.opt.fill, (v) => { S.opt.fill = v; for (const o of targets()) o.fill = v; render(); save(); }),
-      ctrl({ id: 'stroke', label: 'Contorno', type: 'color' }, S.opt.stroke, (v) => { S.opt.stroke = v; for (const o of targets()) { o.stroke = v; if (!o.strokeW) o.strokeW = 2; } render(); save(); }),
-      ctrl({ id: 'strokeW', label: 'Grosor', type: 'range', min: 0, max: 80, step: 1, unit: ' u' }, S.opt.strokeW, (v) => {
-        S.opt.strokeW = v;
-        for (const o of targets()) { if (o.kind === 'poly') { o.width = v; bump(o); } else { o.strokeW = v; if (v > 0 && o.stroke === 'none') o.stroke = S.opt.stroke; } }
-        render(); renderObjects(); save();
-      }),
-      ctrl({ id: 'opacity', label: 'Opacidad', type: 'range', min: 0, max: 1, step: .05 }, S.opt.opacity, (v) => { S.opt.opacity = v; for (const o of targets()) o.opacity = v; render(); save(); })
     ),
     group('Geometría en vivo',
       ctrl({ id: 'simplify', label: 'Simplificar', type: 'range', min: .2, max: 12, step: .1, unit: ' u', hint: 'Vista previa sobre formas de puntos. «Hornear» la fija.' }, S.opt.simplify, (v) => { S.opt.simplify = v; render(); save(); }),
@@ -626,10 +682,23 @@ function bindStage() {
     if (S.pointers.size === 2) {
       const [a, b] = [...S.pointers.values()];
       S.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: S.view.k, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, tx: S.view.tx, ty: S.view.ty };
-      S.drag = null; return;
+      S.drag = null; S.free = null; S.shape = null; return;
     }
     const p = toUser(e);
     if (e.shiftKey || e.button === 1 || e.button === 2) { S.drag = { type: 'pan', sx: e.clientX, sy: e.clientY, tx: S.view.tx, ty: S.view.ty }; return; }
+    if (S.tool === 'pen') return penDown(p);
+    if (S.tool === 'free') { pushUndo(); S.free = [[rp(p.x), rp(p.y)]]; return; }
+    if (S.tool === 'rect' || S.tool === 'ellipse') { S.shape = { x: rp(p.x), y: rp(p.y), segs: [] }; return; }
+    if (S.tool === 'erase') { const o = objectAt(p); if (o) removeObj(o); else toast('No hay ninguna forma ahí.', 'info'); return; }
+    if (S.tool === 'node') {
+      const hit = nearestNode(p, 16 / S.view.k);
+      if (hit) { pushUndo(); S.node = hit; S.sel = hit.objId; S.drag = { type: 'node', hit }; render(); return; }
+      const o = objectAt(p);
+      if (o) { S.sel = o.id; syncStyleControls(); buildControls(); renderObjects(); pushUndo(); S.drag = { type: 'move', start: p, snap: JSON.stringify(o) }; render(); return; }
+      S.sel = null; S.node = null; renderObjects(); render();
+      S.drag = { type: 'pan', sx: e.clientX, sy: e.clientY, tx: S.view.tx, ty: S.view.ty };
+      return;
+    }
     const hit = objectAt(p);
     if (hit) {
       S.sel = hit.id; syncStyleControls(); buildControls(); renderObjects(); pushUndo();
@@ -638,6 +707,7 @@ function bindStage() {
     S.sel = null; renderObjects(); render();
     S.drag = { type: 'pan', sx: e.clientX, sy: e.clientY, tx: S.view.tx, ty: S.view.ty };
   });
+
   stage.addEventListener('pointermove', (e) => {
     if (S.pointers.has(e.pointerId)) S.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (S.pinch && S.pointers.size === 2) {
@@ -648,21 +718,71 @@ function bindStage() {
       S.view.ty = cy - ((cy - S.pinch.ty) / S.pinch.k) * k + ((a.y + b.y) / 2 - S.pinch.cy);
       S.view.k = k; S.opt.zoom = Math.round(k * 100); syncZoom(); render(); return;
     }
+    const p = toUser(e);
+    if (S.pen?.dragging) {
+      const a = S.pen.anchor, dx = p.x - a.x, dy = p.y - a.y, last = S.pen.segs[S.pen.segs.length - 1];
+      if (last && last.cmd === 'C') { last.x2 = a.x - dx; last.y2 = a.y - dy; }
+      S.pen.out = { x: a.x + dx, y: a.y + dy }; render(); return;
+    }
+    if (S.free) {
+      const last = S.free[S.free.length - 1];
+      if (Math.hypot(p.x - last[0], p.y - last[1]) * S.view.k > 2.2) { S.free.push([rp(p.x), rp(p.y)]); render(); }
+      return;
+    }
+    if (S.shape) {
+      const x = Math.min(S.shape.x, rp(p.x)), y = Math.min(S.shape.y, rp(p.y));
+      const w = Math.abs(rp(p.x) - S.shape.x), h = Math.abs(rp(p.y) - S.shape.y);
+      S.shape.segs = S.tool === 'rect' ? P.rectSegs(x, y, w, h) : P.ellipseSegs(x + w / 2, y + h / 2, w / 2, h / 2);
+      render(); return;
+    }
     if (!S.drag) return;
     if (S.drag.type === 'pan') { S.view.tx = S.drag.tx + (e.clientX - S.drag.sx); S.view.ty = S.drag.ty + (e.clientY - S.drag.sy); render(); return; }
-    const p = toUser(e), live = S.objects.find((o) => o.id === S.sel);
+    if (S.drag.type === 'node') {
+      const h = S.drag.hit, o = S.objects.find((x) => x.id === h.objId);
+      if (!o) return;
+      const nx = rp(p.x), ny = rp(p.y);
+      if (o.kind === 'poly') o.pts[h.si] = [nx, ny];
+      else {
+        const segs = P.parsePath(o.d), s = segs[h.si];
+        if (!s) return;
+        if (h.kind === 'anchor') {
+          const dx = nx - s.x, dy = ny - s.y;
+          s.x = nx; s.y = ny;
+          if (s.cmd === 'C') { s.x2 += dx; s.y2 += dy; }
+          if (s.cmd === 'Q') { s.x1 += dx * .5; s.y1 += dy * .5; }
+          const n2 = segs[h.si + 1];
+          if (n2?.cmd === 'C') { n2.x1 += dx; n2.y1 += dy; }
+          if (n2?.cmd === 'Q') { n2.x1 += dx * .5; n2.y1 += dy * .5; }
+        } else if (h.kind === 'c1') { s.x1 = nx; s.y1 = ny; } else { s.x2 = nx; s.y2 = ny; }
+        o.d = P.segsToD(segs);
+      }
+      bump(o); render(); return;
+    }
+    const live = S.objects.find((o) => o.id === S.sel);
     if (!live) return;
     Object.assign(live, JSON.parse(S.drag.snap));
     xform(live, { a: 1, b: 0, c: 0, d: 1, e: p.x - S.drag.start.x, f: p.y - S.drag.start.y });
     render();
   });
+
   const up = (e) => {
     S.pointers.delete(e.pointerId);
     if (S.pointers.size < 2) S.pinch = null;
+    if (S.pen?.dragging) { S.pen.dragging = false; return; }
+    if (S.free) {
+      const pts = P.rdp(P.smoothPts(S.free, S.opt.smooth), Math.max(.4, S.opt.simplify));
+      if (pts.length > 1) S.objects.push(newObj('poly', { pts, width: Math.max(1, S.opt.strokeW), closed: false, name: 'trazo a mano' }));
+      else S.undo.pop();
+      S.free = null; commit(); return;
+    }
+    if (S.shape) {
+      if (S.shape.segs.length) { pushUndo(); S.objects.push(newObj('path', { d: P.segsToD(S.shape.segs), name: S.tool === 'rect' ? 'rectángulo' : 'elipse' })); }
+      S.shape = null; commit(); return;
+    }
     if (!S.drag) return;
-    const moved = S.drag.type === 'move';
+    const edited = S.drag.type === 'move' || S.drag.type === 'node';
     S.drag = null;
-    moved ? commit() : render();
+    edited ? commit() : render();
   };
   stage.addEventListener('pointerup', up);
   stage.addEventListener('pointercancel', up);
@@ -682,8 +802,31 @@ function bindKeys() {
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); return redo(); }
     if (mod && e.key.toLowerCase() === 'e') { e.preventDefault(); return openExport(); }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); return applyOp('duplicar'); }
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (S.sel) applyOp('eliminar'); return; }
-    if (e.key === 'Escape') { S.sel = null; renderObjects(); render(); return; }
+    const t = TOOLS.find((x) => x.key.toLowerCase() === e.key.toLowerCase());
+    if (t && !mod) { e.preventDefault(); return setTool(t.id); }
+    if (e.key === 'Enter') { e.preventDefault(); return commitPen(); }
+    if (e.key === 'Escape') { S.pen = null; S.free = null; S.shape = null; S.node = null; $('#commitPenBtn').hidden = true; render(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      if (S.node) {
+        const o = S.objects.find((x) => x.id === S.node.objId);
+        if (o) {
+          pushUndo();
+          if (o.kind === 'poly') { o.pts.splice(S.node.si, 1); if (o.pts.length < 2) S.objects = S.objects.filter((x) => x.id !== o.id); }
+          else {
+            const segs = P.parsePath(o.d);
+            segs.splice(S.node.si, 1);
+            if (segs[0] && segs[0].cmd !== 'M') segs[0] = { cmd: 'M', x: segs[0].x ?? 0, y: segs[0].y ?? 0 };
+            if (segs.length < 2) S.objects = S.objects.filter((x) => x.id !== o.id);
+            else o.d = P.segsToD(segs);
+          }
+          bump(o); S.node = null; commit();
+        }
+        return;
+      }
+      if (S.sel) applyOp('eliminar');
+      return;
+    }
     if (e.key === 'g' || e.key === 'G') { S.opt.grid = !S.opt.grid; buildControls(); render(); return; }
     if (e.key === '0') { fit(); render(); return; }
     if (e.key === '+' || e.key === '=') return zoomTo(S.view.k * 1.15);
@@ -705,22 +848,25 @@ function bindKeys() {
   S.q = { tol: q.tol, seg: q.seg };
   S.last = { scale: S.opt.scale, rotate: S.opt.rotate, skew: S.opt.skew };
 
+  buildTools();
   const ops = $('#opsGrid');
   for (const op of S.cfg.svgOps) ops.append(el('button', { class: 'tool', title: op.hint, onclick: () => applyOp(op.id), onmouseenter: () => { $('#opHint').textContent = op.hint; } }, op.label));
   const pr = $('#presetRow');
   for (const p of S.cfg.svgPresets) pr.append(el('button', { class: 'btn sm', title: p.hint, onclick: () => { pushUndo(); S.objects = preset(p.id); S.sel = null; resetXf(); fit(); buildControls(); commit(); toast(`Composición «${p.label}» cargada.`, 'ok'); } }, p.label));
   const kk = $('#svgKeys');
-  for (const [k, v] of S.cfg.svgShortcuts) kk.append(el('div', { class: 'key-row' }, el('kbd', {}, k), el('span', { class: 'muted tiny' }, v)));
+  const keys = [...S.cfg.svgShortcuts, ['V / F / P', 'Mover / Trazo / Pluma'], ['R / E / N / X', 'Rect / Elipse / Nodo / Borrar'], ['Enter', 'Cerrar el trazo de pluma']];
+  for (const [k, v] of keys) kk.append(el('div', { class: 'key-row' }, el('kbd', {}, k), el('span', { class: 'muted tiny' }, v)));
 
   buildControls();
   $('#undoBtn').onclick = undo; $('#redoBtn').onclick = redo;
   $('#fitBtn').onclick = () => { fit(); render(); };
   $('#codeBtn').onclick = openCode; $('#exportBtn').onclick = openExport;
+  $('#commitPenBtn').onclick = commitPen;
   $('#importBtn').onclick = () => $('#fileInput').click();
   $('#fileInput').onchange = (e) => { const f = e.target.files[0]; if (f) handleFile(f); e.target.value = ''; };
   $('#pasteBtn').onclick = () => drawer('Pegar SVG', (body, close) => {
     const ta = el('textarea', { style: 'min-height:220px', placeholder: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#F2A03D"/></svg>' });
-    body.append(el('p', { class: 'tiny muted' }, 'Se conservan relleno, contorno, grosor y opacidad. El texto debe venir convertido a trazados.'), ta);
+    body.append(el('p', { class: 'tiny muted' }, 'Opcional: también puedes dibujar con Trazo o Pluma. Se conservan relleno, contorno, grosor y opacidad.'), ta);
     body.append(el('button', { class: 'btn primary block', onclick: () => {
       try { const r = readSVG(ta.value); pushUndo(); S.objects.push(...r.objects); fit(); commit(); r.warns.forEach((w) => toast(w, 'warn', 6000)); close(); toast(`${r.objects.length} forma(s) añadidas.`, 'ok'); }
       catch (err) { toast(err.message, 'error'); }
