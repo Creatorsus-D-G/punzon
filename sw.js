@@ -1,4 +1,5 @@
-const VERSION = 'punzon-v1.5.0';
+/* Punzón — Service Worker. Sube VERSION en cada deploy. */
+const VERSION = 'punzon-v1.7.0';
 const BASE = self.registration.scope;
 const abs = (p) => new URL(p, BASE).href;
 
@@ -11,7 +12,6 @@ const CORE = [
   'js/pages/editor.js', 'js/pages/svg.js', 'js/pages/trazo.js', 'js/pages/biblioteca.js', 'js/pages/muestra.js'
 ];
 const OPTIONAL = ['icon.png'];
-
 let missing = [];
 
 async function putOne(cache, path) {
@@ -50,13 +50,12 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('message', (e) => {
   const data = e.data;
-  const reply = (msg) => { if (e.ports && e.ports[0]) e.ports[0].postMessage(msg); else if (e.source) e.source.postMessage(msg); };
+  const reply = (m) => { if (e.ports && e.ports[0]) e.ports[0].postMessage(m); else if (e.source) e.source.postMessage(m); };
   if (data === 'SKIP_WAITING') return self.skipWaiting();
   if (data && data.type === 'CACHE_STATUS') {
     e.waitUntil((async () => {
       const cache = await caches.open(VERSION);
-      const keys = await cache.keys();
-      reply({ type: 'CACHE_STATUS', version: VERSION, cached: keys.length, missing });
+      reply({ type: 'CACHE_STATUS', version: VERSION, cached: (await cache.keys()).length, missing });
     })());
   }
 });
@@ -70,13 +69,11 @@ self.addEventListener('fetch', (e) => {
     e.respondWith((async () => {
       try {
         const res = await fetch(req);
-        if (res && res.ok) { const cache = await caches.open(VERSION); cache.put(req, res.clone()); }
+        if (res && res.ok) { const c = await caches.open(VERSION); c.put(req, res.clone()); }
         return res;
       } catch {
-        const cache = await caches.open(VERSION);
-        return await cache.match(req, { ignoreSearch: true })
-          || await cache.match(abs('index.html'))
-          || await cache.match(BASE)
+        const c = await caches.open(VERSION);
+        return await c.match(req, { ignoreSearch: true }) || await c.match(abs('index.html')) || await c.match(BASE)
           || new Response('Sin conexión y sin caché local.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }
     })());
