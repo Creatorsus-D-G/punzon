@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0B0F16">
 <meta name="color-scheme" content="dark">
-<meta name="description" content="Taller SVG: importa, transforma, simplifica, expande trazos y exporta SVG o PNG. Sin dependencias, 100% offline.">
+<meta name="description" content="Taller SVG: dibuja a mano alzada, con pluma o formas, transforma, simplifica, expande trazos y exporta SVG o PNG. Sin dependencias, 100% offline.">
 <title>Punzón · Taller SVG</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -18,7 +18,7 @@
 if(location.protocol==='file:'){document.write('<div class="file-guard"><h1 style="font-size:1.4rem;margin-bottom:10px">Sirve Punzón por HTTP</h1><p class="lead">Los módulos ES y el Service Worker necesitan un servidor local.</p><p style="margin-top:14px;font-weight:700;color:#F2A03D">Acode</p><pre>Pulsa ▶ (Run) sobre svg.html</pre><p style="margin-top:14px;font-weight:700;color:#F2A03D">Termux</p><pre>cd /sdcard/punzon\npython -m http.server 8080</pre></div>');}
 </script>
 
-<noscript><div class="file-guard"><h1 style="font-size:1.3rem;margin-bottom:10px">Punzón necesita JavaScript</h1><p class="lead">El Taller parsea SVG, transforma coordenadas y rasteriza con canvas dentro de esta pestaña. Nada se sube a ningún servidor.</p></div></noscript>
+<noscript><div class="file-guard"><h1 style="font-size:1.3rem;margin-bottom:10px">Punzón necesita JavaScript</h1><p class="lead">El Taller dibuja, transforma y rasteriza dentro de esta pestaña. Nada se sube a ningún servidor.</p></div></noscript>
 
 <header class="nav">
   <a class="brand" href="index.html">
@@ -45,9 +45,15 @@ if(location.protocol==='file:'){document.write('<div class="file-guard"><h1 styl
               <button class="btn sm" id="undoBtn" title="Deshacer (Ctrl+Z)" aria-label="Deshacer">↶</button>
               <button class="btn sm" id="redoBtn" title="Rehacer (Ctrl+Y)" aria-label="Rehacer">↷</button>
               <button class="btn sm" id="fitBtn" title="Encajar (0)">Encajar</button>
-              <button class="btn sm steel" id="codeBtn">Ver código</button>
+              <button class="btn sm steel" id="codeBtn">Código</button>
+              <button class="btn sm primary" id="commitPenBtn" hidden>Cerrar trazo</button>
             </div>
           </div>
+
+          <div class="pad" style="padding:10px 12px;border-bottom:1px solid var(--line)">
+            <div class="tool-grid" id="toolGrid"></div>
+          </div>
+
           <div class="stage-wrap">
             <svg id="stage" xmlns="http://www.w3.org/2000/svg" aria-label="Lienzo SVG">
               <g id="world"><g id="gridLayer"></g><g id="boxLayer"></g><g id="objLayer"></g><g id="selLayer"></g></g>
@@ -55,7 +61,7 @@ if(location.protocol==='file:'){document.write('<div class="file-guard"><h1 styl
             <div class="labels" id="labels"></div>
             <div class="drop" id="dropHint">Suelta un SVG o una imagen aquí</div>
           </div>
-          <div class="hint-bar" id="toolHint">Arrastra una forma para moverla. Shift o botón derecho para desplazar el lienzo.</div>
+          <div class="hint-bar" id="toolHint"></div>
           <div class="stage-foot">
             <span>zoom <b id="zoomOut">100%</b></span>
             <span>formas <b id="objCount">0</b></span>
@@ -91,15 +97,15 @@ if(location.protocol==='file:'){document.write('<div class="file-guard"><h1 styl
 
     <div class="section-head">
       <div>
-        <h2>Qué hace este taller</h2>
-        <p>El mismo motor geométrico del editor de glifos, pero en coordenadas SVG: Y hacia abajo, con relleno, contorno y opacidad por forma.</p>
+        <h2>Dibujar con el dedo</h2>
+        <p>Un dedo usa la herramienta activa. Dos dedos desplazan y hacen zoom siempre, sin cambiar de herramienta.</p>
       </div>
     </div>
     <div class="credits">
-      <div class="credit"><b>Importa de verdad</b><p>Se leen path, rect, circle, ellipse, line, polygon, polyline, transform y use, con fill, stroke, stroke-width y opacity heredados. El texto debe venir convertido a trazados.</p></div>
-      <div class="credit"><b>Simplifica sin destruir</b><p>Los deslizadores de simplificar y redondear son una vista previa sobre la lista de puntos. «Hornear» la fija en la geometría cuando te convence el resultado.</p></div>
-      <div class="credit"><b>Expande trazos</b><p>Un eje central se convierte en contorno relleno con uniones redondas. Es la misma rutina que usa el editor para que un trazo a mano alzada pueda ser un glifo.</p></div>
-      <div class="credit"><b>Exporta en tu estado</b><p>El SVG y el PNG salen con la precisión, los colores y el fondo que ves ahora mismo, no con una versión genérica del documento.</p></div>
+      <div class="credit"><b>Trazo</b><p>Dibuja a mano alzada. Al levantar el dedo se suaviza, se simplifica y se convierte en un contorno relleno con el grosor del deslizador.</p></div>
+      <div class="credit"><b>Pluma</b><p>Toca para colocar nodos; arrastra antes de soltar para tirar los manejadores. Toca cerca del primer nodo para cerrar, o usa «Cerrar trazo».</p></div>
+      <div class="credit"><b>Nodo</b><p>Arrastra puntos y manejadores de cualquier forma. Con Supr borras el nodo seleccionado. Los cambios entran en el historial.</p></div>
+      <div class="credit"><b>Sin código</b><p>Pegar SVG es opcional. Todo lo que se dibuja aquí se exporta igual que lo importado: SVG, PNG ×2, los path d o el documento JSON.</p></div>
     </div>
 
     <div class="section-head">
