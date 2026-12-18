@@ -1,7 +1,8 @@
 {
-  "brand": { "name": "Punzón", "tagline": "De tu trazo al TTF, sin salir del navegador.", "version": "1.1.0" },
+  "brand": { "name": "Punzón", "tagline": "De tu trazo al TTF, sin salir del navegador.", "version": "1.4.0" },
   "nav": [
     { "href": "index.html", "label": "Editor", "key": "editor" },
+    { "href": "svg.html", "label": "Taller", "key": "svg" },
     { "href": "trazo.html", "label": "Trazo", "key": "trazo" },
     { "href": "biblioteca.html", "label": "Biblioteca", "key": "biblioteca" },
     { "href": "muestra.html", "label": "Muestra", "key": "muestra" },
@@ -33,6 +34,31 @@
     { "id": "alta", "label": "Alta", "tol": 0.5, "seg": 20 },
     { "id": "media", "label": "Media", "tol": 1.4, "seg": 14 },
     { "id": "rapida", "label": "Rápida", "tol": 3.2, "seg": 10 }
+  ],
+  "svgOps": [
+    { "id": "puntos", "label": "A puntos", "hint": "Convierte el path en una lista de puntos. Activa los deslizadores de simplificar y redondear sobre esa forma." },
+    { "id": "hornear", "label": "Hornear", "hint": "Fija el simplificado y el redondeo actuales en la geometría. Deja de ser una vista previa." },
+    { "id": "expandir", "label": "Expandir trazo", "hint": "Convierte el eje central en un contorno relleno con el grosor indicado y uniones redondas." },
+    { "id": "unir", "label": "Unir", "hint": "Modo unión: los contornos se suman sin huecos, incluso solapados." },
+    { "id": "hueco", "label": "Hueco", "hint": "Invierte el sentido de la forma seleccionada para que reste a lo que la contiene." },
+    { "id": "invertir", "label": "Invertir", "hint": "Da la vuelta al recorrido de cada contorno. Cambia el relleno non-zero." },
+    { "id": "aplanar", "label": "Aplanar", "hint": "Funde todas las formas visibles en un único path, respetando uniones y huecos." },
+    { "id": "limpiar", "label": "Limpiar", "hint": "Descarta formas degeneradas y redondea coordenadas a la precisión elegida." },
+    { "id": "duplicar", "label": "Duplicar", "hint": "Copia la selección con un desplazamiento de 24 unidades." },
+    { "id": "eliminar", "label": "Eliminar", "hint": "Borra la selección. Se puede deshacer con Ctrl+Z." }
+  ],
+  "svgPresets": [
+    { "id": "sello", "label": "Sello", "hint": "Anillo, cuña y barras: la marca de Punzón en vectores." },
+    { "id": "onda", "label": "Onda", "hint": "Tres ejes centrales con grosor distinto, listos para expandir." },
+    { "id": "reticula", "label": "Retícula", "hint": "Módulos rectangulares alternados, útil para probar unión y precisión." },
+    { "id": "espiral", "label": "Espiral", "hint": "Polilínea en espiral: prueba simplificar y redondear sobre muchos puntos." }
+  ],
+  "svgShortcuts": [
+    ["Clic", "Seleccionar forma"], ["Arrastrar", "Mover la selección"],
+    ["Shift / botón derecho", "Desplazar el lienzo"], ["Rueda / pinza", "Zoom"],
+    ["Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"], ["Ctrl+D", "Duplicar"],
+    ["Supr", "Eliminar selección"], ["Ctrl+E", "Exportar"],
+    ["G", "Cuadrícula"], ["0", "Encajar"], ["+ / −", "Zoom"], ["Esc", "Deseleccionar"]
   ],
   "pangrams": [
     "El veloz murciélago hindú comía feliz cardillo y kiwi.",
@@ -72,9 +98,9 @@
     { "name": "fonteditor-core", "license": "BSD-3", "role": "Leer y escribir ttf, woff, woff2, eot, svg", "use": "Camino futuro para WOFF2, que exige Brotli y transformación de glyf.", "url": "https://github.com/kekee000/fonteditor-core" },
     { "name": "FontForge", "license": "GPL-3", "role": "Editor de fuentes de escritorio", "use": "Destino natural para pulir hinting y kerning avanzado sobre el TTF exportado.", "url": "https://fontforge.org/" },
     { "name": "Fontra", "license": "Código abierto", "role": "Editor de fuentes en navegador sobre UFO y designspace", "use": "Interoperabilidad futura vía UFO/designspace.", "url": "https://github.com/fontra/fontra" },
-    { "name": "UFO 3", "license": "Especificación abierta", "role": "Formato fuente XML legible y estable", "use": "Modelo mental del JSON de proyecto de Punzón: métricas, glifos, capas y metadatos separados.", "url": "https://unifiedfontobject.org/versions/ufo3/" },
+    { "name": "UFO 3", "license": "Especificación abierta", "role": "Formato fuente XML legible y estable", "use": "Modelo mental del JSON de proyecto: métricas, glifos, capas y metadatos separados.", "url": "https://unifiedfontobject.org/versions/ufo3/" },
     { "name": "fontTools", "license": "MIT", "role": "Manipulación y auditoría de fuentes en Python", "use": "Verificación externa de los TTF generados: ttx fuente.ttf dentro de Termux.", "url": "https://github.com/fonttools/fonttools" },
-    { "name": "svg-to-png", "license": "Código abierto", "role": "Rasterizado fiel usando el propio navegador", "use": "Lección aplicada: el navegador es el mejor renderizador SVG; la muestra se rasteriza con canvas y object URL.", "url": "https://github.com/vincerubinetti/svg-to-png" },
+    { "name": "svg-to-png", "license": "Código abierto", "role": "Rasterizado fiel usando el propio navegador", "use": "Lección aplicada: el navegador es el mejor renderizador SVG; el Taller rasteriza con canvas y object URL.", "url": "https://github.com/vincerubinetti/svg-to-png" },
     { "name": "CompressionStream", "license": "API nativa", "role": "Deflate zlib en el navegador", "use": "Compresión real de las tablas WOFF sin dependencias. Si falta, el WOFF se escribe sin comprimir.", "url": "https://developer.mozilla.org/docs/Web/API/CompressionStream" }
   ],
   "decisions": [
@@ -82,11 +108,12 @@
     { "t": "Cúbicas a cuadráticas con error controlado", "d": "TrueType sólo admite cuadráticas. Cada cúbica se subdivide recursivamente con de Casteljau hasta que la diferencia entre los dos candidatos a punto de control baja de la tolerancia de calidad. Los arcos SVG se convierten primero a cúbicas, de modo que cualquier transformación afín posterior es segura." },
     { "t": "Winding: nest, union y hole", "d": "Los paths importados se orientan por anidamiento: exterior horario, huecos antihorario. Los trazos a mano alzada se expanden a rectángulos más uniones redondas, todos horarios, porque con non-zero winding eso produce la unión exacta sin booleanas. Al invertir un contorno se rota hasta el primer punto on-curve para que el M del SVG no caiga sobre un punto de control." },
     { "t": "Un solo módulo de vector: vector.js", "d": "El trazador raster y la entrada/salida SVG se fusionaron en js/core/vector.js. Ambos convertían cosas a contornos y compartían path.js, así que separarlos sólo añadía un archivo y un import más que mantener." },
-    { "t": "JSON como única fuente de verdad", "d": "data/config.json genera herramientas, charsets, presets, calidad, nombres y documentación. El proyecto .punzon.json guarda métricas, glifos y kerning. Los controles se construyen desde especificaciones JSON con ctrl(), no se escriben a mano uno por uno." },
-    { "t": "IndexedDB con respaldo en memoria", "d": "localStorage se limita a unos 5 MB y es síncrono. IndexedDB guarda proyectos completos y autoguardado sin bloquear la interfaz. Si el navegador lo bloquea, el almacén cae a memoria para que la sesión siga siendo utilizable en lugar de romper el arranque." },
+    { "t": "El Taller reusa el mismo motor", "d": "svg.html no añade dependencias ni un segundo parser: usa path.js para geometría y vector.js para trazar y rasterizar. La diferencia con el editor de glifos es el sistema de coordenadas: el Taller trabaja con Y hacia abajo, como SVG, y conserva relleno, contorno y opacidad por forma." },
+    { "t": "JSON como única fuente de verdad", "d": "data/config.json genera herramientas, operaciones del Taller, charsets, presets, calidad, nombres y documentación. Los controles se construyen desde especificaciones JSON con ctrl(), no se escriben a mano uno por uno." },
+    { "t": "IndexedDB con respaldo en memoria", "d": "localStorage se limita a unos 5 MB y es síncrono. IndexedDB guarda proyectos completos sin bloquear la interfaz. Si el navegador lo bloquea, el almacén cae a memoria para que la sesión siga siendo utilizable. El Taller guarda su documento aparte, en localStorage, porque es un solo lienzo pequeño." },
     { "t": "Presupuesto de memoria en 4 GB", "d": "Las imágenes se reescalan a 720 px antes de trazar, el historial se limita a 80 pasos, los FontFace anteriores se eliminan antes de registrar el nuevo y los object URL se revocan tras descargar. Sin WebAssembly ni frameworks." },
     { "t": "WOFF sí, WOFF2 todavía no", "d": "WOFF1 es un contenedor zlib sobre el sfnt y se resuelve con CompressionStream nativa. WOFF2 exige Brotli y una transformación previa de glyf y loca: se declara pendiente en lugar de fingirlo." },
-    { "t": "Service Worker tolerante durante la fusión", "d": "El precache usa peticiones individuales con allSettled en lugar de cache.addAll, para que un archivo legado ya borrado no aborte la instalación completa. Los recursos del mismo origen se sirven con stale-while-revalidate y las navegaciones caen a index.html sin conexión." }
+    { "t": "Service Worker tolerante y versionado", "d": "El precache añade cada recurso por separado con allSettled para que un archivo ausente no aborte la instalación. Las navegaciones usan ignoreSearch para que trazo.html?project=… caiga en el archivo cacheado. Hay que subir VERSION en cada deploy: con caché primero, si no cambia el nombre, nadie recibe el código nuevo." }
   ],
   "shortcuts": [
     ["P / F / N", "Pluma / Trazo / Nodo"],
@@ -112,9 +139,10 @@
     { "state": "hecho", "t": "Biblioteca con búsqueda, filtros, vistas guardadas y deshacer" },
     { "state": "hecho", "t": "PWA instalable con Service Worker tolerante y offline" },
     { "state": "hecho", "t": "Fusión de módulos: vector.js y app.css" },
+    { "state": "hecho", "t": "Taller SVG: importar, transformar, simplificar, expandir y exportar" },
     { "state": "siguiente", "t": "Kerning por pares con edición visual sobre el texto" },
     { "state": "siguiente", "t": "Importar TTF u OTF existente para editar sus glifos" },
     { "state": "siguiente", "t": "WOFF2 y exportación UFO / designspace" },
-    { "state": "siguiente", "t": "Ligaduras y tabla GSUB" }
+    { "state": "siguiente", "t": "Sistema de plugins .punzon.zip en Web Worker" }
   ]
 }
