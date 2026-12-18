@@ -2,7 +2,7 @@ import { $, el, initShell, config, toast, drawer, confirmDialog, download, debou
 import * as PR from '../core/project.js';
 import { buildFont, previewFace } from '../core/font.js';
 
-const S = { all: [], sel: new Set(), q: '', filter: '', sort: 'modified', order: [], views: [], dragId: null };
+const S = { all: [], sel: new Set(), q: '', filter: '', sort: 'modified', order: [], views: [], dragId: null, token: 0 };
 
 (async function boot() {
   await initShell('biblioteca');
@@ -94,13 +94,21 @@ function visible() {
   return list.sort(by[S.sort]);
 }
 
+// Las tarjetas se construyen todas de una vez y luego se pintan las fuentes.
+// Sin el token, dos render() solapados al escribir rápido mezclaban el DOM.
 async function render() {
-  const grid = $('#grid'); grid.innerHTML = '';
+  const token = ++S.token;
+  const grid = $('#grid');
   const list = visible(), cur = localStorage.getItem('punzon.current');
   $('#counter').textContent = `${list.length} de ${S.all.length} proyectos`;
   $('#projPill').textContent = `${S.all.length} fuentes locales`;
   renderBulk();
-  if (!list.length) { grid.append(el('div', { class: 'empty', style: 'grid-column:1/-1' }, 'Ningún proyecto coincide. Cambia la búsqueda o crea una fuente nueva.')); return; }
+
+  const frag = document.createDocumentFragment();
+  const pending = [];
+  if (!list.length) {
+    frag.append(el('div', { class: 'empty', style: 'grid-column:1/-1' }, 'Ningún proyecto coincide. Cambia la búsqueda o crea una fuente nueva.'));
+  }
   for (const p of list) {
     const drawn = PR.countDrawn(p);
     const sample = p.order.filter((k) => p.glyphs[k].objects.length).slice(0, 9).join('') || 'Aa';
@@ -139,15 +147,22 @@ async function render() {
       S.sort = 'manual'; $('#sort').value = 'manual';
       render(); toast('Orden actualizado.', 'ok');
     });
-    grid.append(card);
-    if (drawn) {
-      try {
-        const { bytes } = buildFont(p, { quality: { tol: 1.4, seg: 12 } });
-        const fam = await previewFace(p.id, bytes);
-        const node = grid.querySelector(`[data-face="${p.id}"]`);
-        if (node) node.style.fontFamily = `"${fam}", system-ui`;
-      } catch {}
-    }
+    frag.append(card);
+    if (drawn) pending.push(p);
+  }
+  grid.replaceChildren(frag);
+
+  for (const p of pending) {
+    if (token !== S.token) return;
+    let fam = null;
+    try {
+      const { bytes } = buildFont(p, { quality: { tol: 1.4, seg: 12 } });
+      fam = await previewFace(p.id, bytes);
+    } catch { fam = null; }
+    if (token !== S.token) return;
+    if (!fam) continue;
+    const node = grid.querySelector(`[data-face="${p.id}"]`);
+    if (node) node.style.fontFamily = `"${fam}", system-ui`;
   }
 }
 
