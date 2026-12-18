@@ -8,7 +8,7 @@ const S = {
   cfg: null, project: null, key: 'A', tool: 'pen', quality: { tol: .5, seg: 20 },
   view: { k: .5, tx: 0, ty: 0 }, w: 0, h: 0, pointers: new Map(), drag: null,
   pen: null, free: null, shape: null, undo: [], redo: [], sel: null, node: null,
-  pinching: null, dragObjId: null, lastShift: 0, lastScale: 100, sized: false
+  pinching: null, dragObjId: null, lastShift: 0, lastScale: 100, sized: false, lastError: null
 };
 const stage = $('#stage'), world = $('#world');
 const L = { grid: $('#gridLayer'), guide: $('#guideLayer'), ghost: $('#ghostLayer'), fill: $('#fillLayer'), stroke: $('#strokeLayer'), node: $('#nodeLayer') };
@@ -253,11 +253,11 @@ function bindStage() {
     if (S.tool === 'pen') return penDown(p);
     if (S.tool === 'free') { pushUndo(); S.free = [[snap(p.x), snap(p.y)]]; return; }
     if (S.tool === 'rect' || S.tool === 'ellipse') { S.shape = { x: snap(p.x), y: snap(p.y), segs: [] }; return; }
-    if (S.tool === 'erase') return eraseAt(p, e);
+    if (S.tool === 'erase') return eraseAt(p);
     if (S.tool === 'node') {
-      const hit = nearestNode(p, 12 / S.view.k);
+      const hit = nearestNode(p, 14 / S.view.k);
       if (hit) { pushUndo(); S.node = hit; S.drag = { type: 'node', hit }; render(); return; }
-      const obj = objectAt(e);
+      const obj = objectAt(p);
       if (obj) { pushUndo(); S.sel = obj.id; S.drag = { type: 'move', obj, start: p, orig: JSON.stringify(obj) }; renderObjects(); return; }
       S.sel = null; renderObjects(); render();
     }
@@ -281,6 +281,7 @@ function bindStage() {
       if (o.type === 'stroke') o.pts[h.si] = [nx, ny];
       else {
         const segs = P.parsePath(o.d), s = segs[h.si];
+        if (!s) return;
         if (h.kind === 'anchor') {
           const dx = nx - s.x, dy = ny - s.y;
           s.x = nx; s.y = ny;
@@ -292,14 +293,14 @@ function bindStage() {
         } else if (h.kind === 'c1') { s.x1 = nx; s.y1 = ny; } else { s.x2 = nx; s.y2 = ny; }
         o.d = P.segsToD(segs);
       }
-      commit(); return;
+      render(); return;
     }
     if (S.drag?.type === 'move') {
       const o = S.drag.obj, orig = JSON.parse(S.drag.orig);
       const dx = snap(p.x - S.drag.start.x), dy = snap(p.y - S.drag.start.y);
       if (o.type === 'stroke') o.pts = orig.pts.map(([x, y]) => [x + dx, y + dy]);
       else o.d = P.segsToD(P.applyMatrix(P.parsePath(orig.d), { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy }));
-      commit(); return;
+      render(); return;
     }
     if (S.pen?.dragging) {
       const a = S.pen.anchor, dx = p.x - a.x, dy = p.y - a.y, last = S.pen.segs[S.pen.segs.length - 1];
@@ -332,7 +333,7 @@ function bindStage() {
       if (S.shape.segs.length) { pushUndo(); glyph().objects.push({ id: uid(), type: 'path', d: P.segsToD(S.shape.segs), mode: 'nest', visible: true }); sound.play('commit'); }
       S.shape = null; commit(); return;
     }
-    if (S.drag) { S.drag = null; commit(); }
+    if (S.drag) { const wasEdit = S.drag.type === 'node' || S.drag.type === 'move'; S.drag = null; wasEdit ? commit() : render(); }
   };
   stage.addEventListener('pointerup', up);
   stage.addEventListener('pointercancel', up);
@@ -373,18 +374,33 @@ function nearestNode(p, tol) {
   for (const n of collectNodes()) { const d = Math.hypot(n.x - p.x, n.y - p.y); if (d < bd) { bd = d; best = n; } }
   return best;
 }
-function objectAt(e) {
-  const hit = document.elementFromPoint(e.clientX, e.clientY);
-  if (!hit || hit.id !== 'fillPath') return null;
-  const p = toFont(e), objs = glyph().objects.filter((o) => o.visible !== false);
-  for (let i = objs.length - 1; i >= 0; i--) {
-    const bb = P.contoursBBox(glyphContours({ objects: [objs[i]] }, S.quality));
-    if (p.x >= bb.x0 - 6 && p.x <= bb.x1 + 6 && p.y >= bb.y0 - 6 && p.y <= bb.y1 + 6) return objs[i];
+
+// Relleno non-zero real: se suma el sentido de cada contorno que contiene el
+// punto. Antes se dependía de elementFromPoint, que casi nunca devolvía el
+// path porque los nodos se dibujan encima; mover y borrar fallaban.
+function filledAt(p, contours) {
+  let w = 0;
+  for (const c of contours) {
+    const poly = P.flatten(c, 6);
+    if (poly.length < 3) continue;
+    if (P.pointInPoly(p, poly)) w += P.area(poly) >= 0 ? 1 : -1;
   }
-  return objs[objs.length - 1] || null;
+  return w !== 0;
 }
-function eraseAt(p, e) {
-  const o = objectAt(e) || nearestNode(p, 20 / S.view.k)?.obj;
+function objectAt(p) {
+  const objs = glyph().objects.filter((o) => o.visible !== false);
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const cs = glyphContours({ objects: [objs[i]] }, S.quality);
+    if (!cs.length) continue;
+    if (filledAt(p, cs)) return objs[i];
+    const bb = P.contoursBBox(cs);
+    const pad = 8 / S.view.k;
+    if (objs[i].type === 'stroke' && p.x >= bb.x0 - pad && p.x <= bb.x1 + pad && p.y >= bb.y0 - pad && p.y <= bb.y1 + pad) return objs[i];
+  }
+  return null;
+}
+function eraseAt(p) {
+  const o = objectAt(p) || nearestNode(p, 20 / S.view.k)?.obj;
   if (!o) return toast('No hay ninguna forma bajo el cursor.', 'info');
   pushUndo();
   const removed = JSON.parse(JSON.stringify(o));
@@ -424,7 +440,7 @@ function selectGlyph(ch) {
   $('#glyphChar').textContent = ch === ' ' ? '␣' : ch;
   $('#glyphCode').textContent = `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
   $('#glyphName').textContent = glyph().name;
-  buildInspector(); refreshCharset(); fit(); render(); renderObjects(); scheduleFont();
+  buildInspector(); refreshCharset(); fit(); render(); renderObjects(); save(); scheduleFont();
 }
 function renderObjects() {
   const host = $('#objList'); host.innerHTML = '';
@@ -481,23 +497,81 @@ function randomGlyph() {
   g.objects = objs; commit(); toast('Glifo generado. Edítalo o vuelve a tirar.', 'ok');
 }
 
+/* ---------- prueba en vivo ---------- */
+const drawnChars = () => S.project.order.filter((k) => S.project.glyphs[k]?.objects?.length);
+const missingChars = (text) => [...new Set([...text])].filter((ch) => ch !== ' ' && !S.project.glyphs[ch]?.objects?.length);
+
 const scheduleFont = debounce(async () => {
-  const state = $('#liveState');
+  const state = $('#liveState'), out = $('#liveOut');
+  const text = $('#liveText').value || S.project.meta.family;
   try {
-    if (!PR.countDrawn(S.project)) { state.textContent = 'dibuja un glifo'; $('#liveOut').style.fontFamily = ''; return; }
+    if (!PR.countDrawn(S.project)) {
+      state.textContent = 'dibuja un glifo'; state.title = '';
+      out.style.fontFamily = ''; out.textContent = text;
+      return;
+    }
     state.textContent = 'generando…';
-    const { bytes: b, stats } = buildFont(S.project, { quality: S.quality });
+    const { bytes: b, stats, warnings } = buildFont(S.project, { quality: S.quality });
     const fam = await previewFace('editor', b);
-    $('#liveOut').style.fontFamily = `"${fam}", system-ui`;
-    $('#liveOut').textContent = $('#liveText').value || S.project.meta.family;
-    state.textContent = `${stats.glyphs} glifos · ${bytes(b.length)}`;
+    if (!fam) return;
+    S.lastError = null;
+    out.style.fontFamily = `"${fam}", system-ui`;
+    out.textContent = text;
+    const miss = missingChars(text);
+    state.textContent = `${stats.drawn} glifos · ${bytes(b.length)}${miss.length ? ` · faltan ${miss.length}` : ''}`;
+    state.title = [
+      miss.length ? `Sin glifo: ${miss.join(' ')}` : 'Todos los caracteres del texto tienen glifo.',
+      ...warnings
+    ].join('\n');
+    state.style.color = miss.length || warnings.length ? 'var(--warn)' : '';
     const sz = $('#statSize'); if (sz) sz.textContent = bytes(b.length);
-  } catch { state.textContent = 'error'; $('#liveOut').style.fontFamily = ''; }
+  } catch (err) {
+    S.lastError = err;
+    console.error('[Punzón] prueba en vivo:', err);
+    const msg = err && err.message ? err.message : String(err);
+    state.textContent = 'error al generar';
+    state.title = msg;
+    state.style.color = 'var(--danger)';
+    out.style.fontFamily = '';
+    out.textContent = text;
+    toast(msg, 'error', 8000, { label: 'Detalle', run: showFontError });
+  }
 }, 700);
+
+function showFontError() {
+  drawer('Diagnóstico de la fuente', (body) => {
+    const msg = S.lastError ? (S.lastError.stack || S.lastError.message) : 'Sin error registrado. La última generación fue correcta.';
+    body.append(el('p', { class: 'lead' }, 'Este es el error real que devuelve el motor del navegador, no un «error» genérico.'));
+    body.append(el('textarea', { readonly: true, style: 'min-height:180px' }, msg));
+    let report = [];
+    try {
+      const r = buildFont(S.project, { quality: S.quality });
+      report = r.warnings.length ? r.warnings : ['Sin avisos: el TTF se construye correctamente.'];
+      report.push(`Glifos con contorno: ${r.stats.drawn} de ${r.stats.glyphs}.`);
+      report.push(`Tamaño: ${bytes(r.stats.size)} · tablas: ${r.stats.tables}.`);
+    } catch (e) { report = ['buildFont falló: ' + e.message]; }
+    body.append(el('h3', { class: 'ctrl-title' }, 'Validación'), el('div', { class: 'export-list' },
+      ...report.map((m) => el('div', { class: 'issue' }, el('b', {}, 'info'), el('span', {}, m)))));
+    const miss = missingChars($('#liveText').value || '');
+    if (miss.length) body.append(el('p', { class: 'tiny muted' }, `Caracteres del texto sin glifo dibujado: ${miss.join(' ')}. Se muestran con la fuente del sistema, no con la tuya.`));
+  });
+}
 
 /* ---------- acciones ---------- */
 function bindActions() {
-  $('#liveText').addEventListener('input', (e) => { $('#liveOut').textContent = e.target.value || ' '; });
+  $('#liveText').addEventListener('input', () => scheduleFont());
+  const strip = $('#liveText').parentElement;
+  if (strip && !$('#onlyDrawnBtn')) {
+    strip.insertBefore(el('div', { class: 'row', style: 'margin:0 0 10px' },
+      el('button', { class: 'btn sm', id: 'onlyDrawnBtn', onclick: () => {
+        const chars = drawnChars().filter((c) => c !== ' ');
+        if (!chars.length) return toast('Todavía no hay glifos dibujados.', 'info');
+        $('#liveText').value = chars.join('');
+        scheduleFont();
+      } }, 'Probar solo lo dibujado'),
+      el('button', { class: 'btn sm ghost', id: 'diagBtn', onclick: showFontError }, 'Diagnóstico')
+    ), $('#liveOut'));
+  }
   $('#undoBtn').onclick = undo; $('#redoBtn').onclick = redo; $('#fitBtn').onclick = resetView;
   $('#commitPenBtn').onclick = commitPen; $('#exportBtn').onclick = openExport;
   $('#openLibBtn').onclick = () => location.href = 'biblioteca.html';
@@ -558,10 +632,14 @@ function openExport() {
     const issues = PR.validate(S.project);
     let result = null;
     try { result = buildFont(S.project, { quality: S.quality }); }
-    catch (e) { body.append(el('div', { class: 'issue error' }, el('b', {}, 'error'), el('span', {}, e.message))); return; }
+    catch (e) {
+      body.append(el('div', { class: 'issue error' }, el('b', {}, 'error'), el('span', {}, e.message)));
+      body.append(el('button', { class: 'btn block', onclick: showFontError }, 'Ver diagnóstico'));
+      return;
+    }
     const s = result.stats;
     body.append(el('div', { class: 'metrics-mini' },
-      el('div', { class: 'stat' }, el('b', {}, String(s.glyphs)), el('span', {}, 'glifos')),
+      el('div', { class: 'stat' }, el('b', {}, String(s.drawn)), el('span', {}, 'con contorno')),
       el('div', { class: 'stat' }, el('b', {}, bytes(s.size)), el('span', {}, 'ttf')),
       el('div', { class: 'stat' }, el('b', {}, String(s.tables)), el('span', {}, 'tablas')),
       el('div', { class: 'stat' }, el('b', {}, String(s.pairs)), el('span', {}, 'kern'))
@@ -638,6 +716,7 @@ function bindKeys() {
       if (o.type === 'stroke') { const p = o.pts[S.node.si]; o.pts[S.node.si] = [p[0] + dx, p[1] + dy]; }
       else {
         const segs = P.parsePath(o.d), s = segs[S.node.si];
+        if (!s) return;
         if (S.node.kind === 'anchor') { s.x += dx; s.y += dy; if (s.cmd === 'C') { s.x2 += dx; s.y2 += dy; } }
         else if (S.node.kind === 'c1') { s.x1 += dx; s.y1 += dy; } else { s.x2 += dx; s.y2 += dy; }
         o.d = P.segsToD(segs);
@@ -645,4 +724,4 @@ function bindKeys() {
       commit();
     }
   });
-  }
+}
