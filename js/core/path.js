@@ -127,8 +127,6 @@ export function segsToContours(segs, tol = 0.6) {
   return contours.map(cleanContour).filter((c) => c.length > 2);
 }
 
-// Rota el contorno hasta que el primer punto sea on-curve. Imprescindible
-// antes de emitir un M en SVG: un M sobre un punto de control deforma la curva.
 function rotateToOn(c) {
   if (!c.length || c[0].on) return c;
   const i = c.findIndex((p) => p.on);
@@ -181,8 +179,6 @@ export function pointInPoly(p, poly) {
   return inside;
 }
 
-// Invertir el sentido de un contorno TrueType equivale a invertir la lista,
-// pero hay que volver a empezar en un punto on-curve para que el M sea válido.
 export function reverseContour(c) { return rotateToOn(c.slice().reverse()); }
 
 export function orient(contours, mode = 'nest') {
@@ -234,18 +230,34 @@ export function contoursToD(contours) {
 }
 export const r2 = (v) => Math.round(v * 100) / 100;
 
+/* Ramer–Douglas–Peucker con distancia punto-segmento real.
+   La versión anterior dividía por la longitud del segmento: en un anillo
+   cerrado los extremos coinciden, la longitud es 0 y toda distancia salía 0,
+   así que el anillo colapsaba a sus dos extremos y «Simplificar» no hacía
+   nada. Con segmento degenerado se degrada a distancia punto-a-punto, que
+   en la primera pasada encuentra el vértice más lejano y parte el anillo. */
 export function rdp(pts, tol) {
   if (pts.length < 3) return pts.slice();
-  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const t0 = Math.max(1e-6, tol || 0);
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const dist = (px, py, ax, ay, bx, by) => {
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
   const stack = [[0, pts.length - 1]];
   while (stack.length) {
     const [a, b] = stack.pop();
+    if (b - a < 2) continue;
     const A = pts[a], B = pts[b];
-    const dx = B[0] - A[0], dy = B[1] - A[1], len = Math.hypot(dx, dy) || 1e-9;
-    let far = -1, dist = tol;
+    let far = -1, best = t0;
     for (let i = a + 1; i < b; i++) {
-      const d = Math.abs((pts[i][0] - A[0]) * dy - (pts[i][1] - A[1]) * dx) / len;
-      if (d > dist) { dist = d; far = i; }
+      const d = dist(pts[i][0], pts[i][1], A[0], A[1], B[0], B[1]);
+      if (d > best) { best = d; far = i; }
     }
     if (far > 0) { keep[far] = 1; stack.push([a, far], [far, b]); }
   }
@@ -374,4 +386,4 @@ export function parseTransform(str) {
     m = matMul(m, n);
   }
   return m;
-        }
+}
