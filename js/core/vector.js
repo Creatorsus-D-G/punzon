@@ -13,9 +13,7 @@ export const escapeXML = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&l
 
 export async function loadImage(file, max = 720) {
   let bmp = null;
-  if ('createImageBitmap' in window) {
-    try { bmp = await createImageBitmap(file); } catch { bmp = null; }
-  }
+  if ('createImageBitmap' in window) { try { bmp = await createImageBitmap(file); } catch { bmp = null; } }
   if (!bmp) {
     bmp = await new Promise((res, rej) => {
       const url = URL.createObjectURL(file);
@@ -38,20 +36,65 @@ export async function loadImage(file, max = 720) {
   return { data: ctx.getImageData(0, 0, w, h), w, h, canvas: cv, origW: w0, origH: h0 };
 }
 
+const lumAt = (data, p) => {
+  const a = data[p + 3] / 255;
+  return (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) * a + 255 * (1 - a);
+};
+
+export function histogram(img) {
+  const h = new Uint32Array(256);
+  const n = img.w * img.h;
+  for (let i = 0, p = 0; i < n; i++, p += 4) h[Math.max(0, Math.min(255, Math.round(lumAt(img.data, p))))]++;
+  return h;
+}
+
+// Otsu: el umbral que mejor separa las dos poblaciones de luminancia.
+// Sin esto, un valor fijo de 128 falla en fotos, lápiz o tintas claras.
+export function otsu(img) {
+  const h = histogram(img), total = img.w * img.h;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * h[i];
+  let sumB = 0, wB = 0, best = -1, thr = 128;
+  for (let i = 0; i < 256; i++) {
+    wB += h[i];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += i * h[i];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > best) { best = between; thr = i; }
+  }
+  return thr;
+}
+
+// Decide umbral, polaridad y tamaño de mota a partir de la propia imagen.
+export function autoSettings(img) {
+  const threshold = otsu(img);
+  const h = histogram(img);
+  const total = img.w * img.h;
+  let dark = 0;
+  for (let i = 0; i <= threshold; i++) dark += h[i];
+  // Si lo oscuro es la mayoría, el "trazo" sería el fondo: se invierte.
+  const invert = dark > total * 0.5;
+  const despeckle = Math.max(2, Math.round(total * 0.00006));
+  return { threshold, invert, despeckle, dark, total };
+}
+
 function binary(img, threshold, invert) {
   const { data, w, h } = img;
   const b = new Uint8Array(w * h);
+  let active = 0;
   for (let i = 0, p = 0; i < b.length; i++, p += 4) {
-    const a = data[p + 3] / 255;
-    const lum = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) * a + 255 * (1 - a);
-    const on = lum < threshold;
-    b[i] = invert ? (on ? 0 : 1) : (on ? 1 : 0);
+    const on = lumAt(data, p) < threshold;
+    const v = invert ? (on ? 0 : 1) : (on ? 1 : 0);
+    b[i] = v; active += v;
   }
-  return b;
+  return { b, active };
 }
 
-// Recorre las aristas frontera de los píxeles encendidos manteniendo el relleno
-// a la derecha del recorrido: los exteriores salen horarios y los huecos antihorarios.
+// Aristas frontera de los píxeles activos, con el relleno a la derecha del
+// recorrido: exteriores horarios y huecos antihorarios, como exige TrueType.
 function traceEdges(b, w, h) {
   const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : b[y * w + x]);
   const key = (x, y) => y * (w + 1) + x;
@@ -78,13 +121,13 @@ function traceEdges(b, w, h) {
       let cx = start[0], cy = start[1];
       start[2] = true;
       let guard = 0;
-      while (!(cx === sx && cy === sy) && guard++ < 400000) {
+      while (!(cx === sx && cy === sy) && guard++ < 2000000) {
         pts.push([cx, cy]);
         const cand = (edges.get(key(cx, cy)) || []).filter((e) => !e[2]);
         if (!cand.length) break;
-        const px = pts[pts.length - 2][0], py = pts[pts.length - 2][1];
-        const dx = cx - px, dy = cy - py;
-        cand.sort((A, B) => (dx * (B[1] - cy) - dy * (B[0] - cx)) - (dx * (A[1] - cy) - dy * (A[0] - cx)));
+        const prev = pts[pts.length - 2];
+        const dx = cx - prev[0], dy = cy - prev[1];
+        if (cand.length > 1) cand.sort((A, B) => (dx * (B[1] - cy) - dy * (B[0] - cx)) - (dx * (A[1] - cy) - dy * (A[0] - cx)));
         const nx = cand[0];
         nx[2] = true; cx = nx[0]; cy = nx[1];
       }
@@ -95,8 +138,7 @@ function traceEdges(b, w, h) {
 }
 
 const collinear = (pts) => {
-  const out = [];
-  const n = pts.length;
+  const out = [], n = pts.length;
   for (let i = 0; i < n; i++) {
     const a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n];
     if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) !== 0) out.push(b);
@@ -105,22 +147,41 @@ const collinear = (pts) => {
 };
 
 export function trace(img, o) {
-  const b = binary(img, o.threshold, o.invert);
-  let loops = traceEdges(b, img.w, img.h).map(collinear);
+  const { b, active } = binary(img, o.threshold, o.invert);
+  const raw = traceEdges(b, img.w, img.h).map(collinear);
+  const withArea = raw.map((p) => ({ p, a: Math.abs(area(p.map(([x, y]) => ({ x, y })))) }));
   const minA = Math.max(0, o.despeckle);
-  loops = loops.filter((p) => Math.abs(area(p.map(([x, y]) => ({ x, y })))) >= minA);
-  const contours = loops.map((p) => {
-    const closed = p.concat([p[0]]);
-    const s = rdp(closed, Math.max(0.2, o.simplify)).slice(0, -1);
-    return roundPolygon(s.length > 2 ? s : p, o.smooth);
-  }).filter((c) => c.length > 2);
+  let kept = withArea.filter((x) => x.a >= minA);
+  // Nunca dejar el lienzo vacío si hay píxeles activos: si el filtro se llevó
+  // todo, se conserva el contorno mayor y se avisa en las estadísticas.
+  let rescued = false;
+  if (!kept.length && withArea.length) {
+    kept = [withArea.reduce((m, x) => (x.a > m.a ? x : m))];
+    rescued = true;
+  }
+  kept.sort((x, y) => y.a - x.a);
+
   const scale = o.height / Math.max(1, img.h);
+  const contours = [];
+  for (const { p } of kept) {
+    try {
+      const closed = p.concat([p[0]]);
+      const s = rdp(closed, Math.max(0.2, o.simplify)).slice(0, -1);
+      const c = roundPolygon(s.length > 2 ? s : p, o.smooth);
+      if (c.length > 2) contours.push(c);
+    } catch {}
+  }
   const moved = contours.map((c) => c.map((p) => ({
     x: (p.x - img.w / 2) * scale * (o.flipX ? -1 : 1) + o.dx + o.width / 2,
     y: (img.h - p.y) * scale + o.dy,
     on: p.on
   })));
-  return { contours: moved, count: moved.length, points: moved.reduce((s, c) => s + c.length, 0) };
+  return {
+    contours: moved, count: moved.length,
+    points: moved.reduce((s, c) => s + c.length, 0),
+    active, total: img.w * img.h, loops: raw.length, rescued,
+    area: kept.reduce((s, x) => s + x.a, 0)
+  };
 }
 
 export function tracePreviewSVG(contours, box, color = '#F2A03D') {
@@ -156,8 +217,7 @@ export function importSVG(text, opts = {}) {
   if (doc.querySelector('parsererror')) throw new Error('El SVG no se pudo analizar: XML inválido.');
   const root = doc.documentElement;
   if (!root || root.tagName.toLowerCase() !== 'svg') throw new Error('El documento no tiene un <svg> raíz.');
-  const warnings = [];
-  const objects = [];
+  const warnings = [], objects = [];
   const defs = new Map();
   root.querySelectorAll('[id]').forEach((e) => defs.set(e.id, e));
 
@@ -172,31 +232,25 @@ export function importSVG(text, opts = {}) {
   const walk = (el, mat, depth) => {
     if (depth > 24) return;
     const tag = el.tagName.toLowerCase();
-    if (tag === 'defs' || tag === 'metadata' || tag === 'title' || tag === 'desc' || tag === 'style') return;
+    if (['defs', 'metadata', 'title', 'desc', 'style'].includes(tag)) return;
     if (styleOf(el, 'display') === 'none') return;
     const m = matMul(mat, parseTransform(el.getAttribute('transform')));
-
     if (tag === 'use') {
       const id = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').replace('#', '');
       const ref = defs.get(id);
-      if (ref) {
-        walk(ref, matMul(m, { a: 1, b: 0, c: 0, d: 1, e: parseFloat(el.getAttribute('x')) || 0, f: parseFloat(el.getAttribute('y')) || 0 }), depth + 1);
-      } else warnings.push(`<use> sin destino: ${id || 'vacío'}.`);
+      if (ref) walk(ref, matMul(m, { a: 1, b: 0, c: 0, d: 1, e: parseFloat(el.getAttribute('x')) || 0, f: parseFloat(el.getAttribute('y')) || 0 }), depth + 1);
+      else warnings.push(`<use> sin destino: ${id || 'vacío'}.`);
       return;
     }
-    if (tag === 'image') { warnings.push('Hay una imagen raster incrustada: usa el laboratorio de Trazo para vectorizarla.'); return; }
+    if (tag === 'image') { warnings.push('Hay una imagen raster incrustada: usa el laboratorio de Trazo.'); return; }
     if (tag === 'text' || tag === 'tspan') { warnings.push('Hay <text>: convierte el texto a trazados antes de importar.'); return; }
-
     const segs = shapeToSegs(el);
     if (segs && segs.length) {
       const moved = applyMatrix(segs, m);
-      const fill = styleOf(el, 'fill');
-      const stroke = styleOf(el, 'stroke');
+      const fill = styleOf(el, 'fill'), stroke = styleOf(el, 'stroke');
       const sw = parseFloat(styleOf(el, 'stroke-width') || '1');
       const scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1;
-      const strokeOnly = fill === 'none' && stroke && stroke !== 'none';
-      if (strokeOnly) {
-        // Un objeto de trazo por subcontorno: antes se mezclaban todos en una polilínea.
+      if (fill === 'none' && stroke && stroke !== 'none') {
         for (const c of segsToContours(moved, 0.6)) {
           const pts = c.filter((p) => p.on).map((p) => [p.x, p.y]);
           if (pts.length > 1) objects.push({ id: uid(), type: 'stroke', pts, width: Math.max(2, sw * scale), closed: false, visible: true });
@@ -233,8 +287,6 @@ export function importSVG(text, opts = {}) {
    3. Contornos → SVG
    ============================================================ */
 
-// El glifo vive en coordenadas de fuente (y hacia arriba). Para llevarlo al
-// viewBox se traslada al ascender y se invierte el eje: y=asc → 0, y=desc → alto.
 export function glyphSVG(glyph, metrics, color = '#F2A03D', contours = []) {
   const d = contoursToD(contours);
   const w = Math.max(1, Math.round(glyph.advance || 600));
@@ -251,8 +303,7 @@ export function sheetSVG(project, contoursOf, cols = 8) {
   keys.forEach((k, i) => {
     const g = project.glyphs[k];
     const cx = pad + (i % cols) * cell, cy = pad + 140 + Math.floor(i / cols) * (cell + 120);
-    const d = contoursToD(contoursOf(g));
-    body += `<g transform="translate(${cx},${cy})"><rect x="0" y="0" width="${cell - 20}" height="${cell}" rx="18" fill="#12161F" stroke="#2C3648"/><g transform="translate(${(cell - 20 - g.advance) / 2},${cell * 0.78}) scale(1,-1)"><path d="${d}" fill="#F2A03D" fill-rule="nonzero"/></g><text x="14" y="${cell + 46}" font-family="monospace" font-size="42" fill="#8D97A8">${escapeXML(g.char)} · U+${(g.unicode || 0).toString(16).toUpperCase().padStart(4, '0')}</text></g>`;
+    body += `<g transform="translate(${cx},${cy})"><rect x="0" y="0" width="${cell - 20}" height="${cell}" rx="18" fill="#12161F" stroke="#2C3648"/><g transform="translate(${(cell - 20 - g.advance) / 2},${cell * 0.78}) scale(1,-1)"><path d="${contoursToD(contoursOf(g))}" fill="#F2A03D" fill-rule="nonzero"/></g><text x="14" y="${cell + 46}" font-family="monospace" font-size="42" fill="#8D97A8">${escapeXML(g.char)} · U+${(g.unicode || 0).toString(16).toUpperCase().padStart(4, '0')}</text></g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="${W}" height="${H}" fill="#07090E"/><text x="${pad}" y="${pad + 60}" font-family="system-ui,sans-serif" font-size="64" font-weight="700" fill="#F3EAD9">${escapeXML(project.meta.family)}</text><text x="${pad}" y="${pad + 110}" font-family="monospace" font-size="34" fill="#2BD9E8">${keys.length} glifos · ${project.metrics.unitsPerEm} upem · Punzón</text>${body}</svg>`;
 }
@@ -293,7 +344,5 @@ export async function svgToPng(svgText, scale = 2) {
     const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
     if (!blob) throw new Error('El canvas no produjo un PNG.');
     return blob;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  } finally { URL.revokeObjectURL(url); }
 }
